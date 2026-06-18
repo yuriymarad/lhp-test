@@ -2,8 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Core\Events\EventBrowser;
+use App\Core\Events\EventCardPresenter;
+use App\Core\Geo\CityDirectory;
+use App\Data\EventFilters;
 use App\Models\Event;
-use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use App\Values\Place;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -11,6 +15,12 @@ use Inertia\Response;
 
 class EventController extends Controller
 {
+    public function __construct(
+        private EventCardPresenter $presenter,
+        private EventBrowser $browser,
+        private CityDirectory $cities,
+    ) {}
+
     public function index(Request $request): Response
     {
         return Inertia::render('Events/Index', [
@@ -27,12 +37,37 @@ class EventController extends Controller
         [$events, $stats] = $this->loadListing($request);
 
         return response()->json([
-            'data' => $events->items(),
+            'data' => array_map(
+                fn (Event $event) => $this->presenter->present($event)->toArray(),
+                $events->items(),
+            ),
             'current_page' => $events->currentPage(),
             'last_page' => $events->lastPage(),
             'total' => $events->total(),
             'stats' => $stats,
         ]);
+    }
+
+    public function visualOne(): Response
+    {
+        return Inertia::render('Events/VisualOne', [
+            'cities' => $this->cityOptions(),
+        ]);
+    }
+
+    public function visualTwo(): Response
+    {
+        return Inertia::render('Events/VisualTwo', [
+            'cities' => $this->cityOptions(),
+        ]);
+    }
+
+    private function cityOptions(): array
+    {
+        return array_map(
+            fn (Place $place) => ['value' => $place->city, 'label' => $place->label()],
+            $this->cities->all(),
+        );
     }
 
     public function show(Event $event): Response
@@ -44,18 +79,11 @@ class EventController extends Controller
         ]);
     }
 
-    /**
-     * @return array{0: LengthAwarePaginator, 1: array{ms: int, bytes: int}}
-     */
     private function loadListing(Request $request): array
     {
         $start = microtime(true);
 
-        $events = Event::with('user')
-            ->when($request->status, fn ($q, $s) => $q->where('status', $s))
-            ->orderByDesc('created_time')
-            ->paginate(50)
-            ->withQueryString();
+        $events = $this->browser->paginate(EventFilters::fromRequest($request));
 
         $stats = [
             'ms' => (int) round((microtime(true) - $start) * 1000),
